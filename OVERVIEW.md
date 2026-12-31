@@ -6,7 +6,9 @@ Select text in a chat and a small toolbar appears:
 - **Ask in new chat** opens the same card for a question and starts a new agent beside the current one, with the same provider, model, mode, and thinking level. The new agent receives the recent conversation as instructions so your question has context, and nothing is sent until you send it. Clicking outside this card only closes it.
 - **Copy** copies the selection as Markdown.
 
-While the card is open the selected text stays marked in the chat. Waiting annotations get numbered blue badges on their passages. Click a badge or the tinted text to edit or delete an annotation. The pill opens a panel like Tasks and Subagents that lists the waiting annotations, with Clear all and Send now below them.
+While the card is open the selected text stays marked in the chat. Waiting annotations get numbered blue badges on their passages. Click a badge or the tinted text to edit or delete an annotation. The pill opens a panel that lists the waiting annotations, with Clear all and Send now below them.
+
+In a chat that another plugin shows on its own screen, the same pill sits at the end of the conversation and opens the panel in place.
 
 ## Where it works
 
