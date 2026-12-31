@@ -4,7 +4,7 @@
  * Paseo has no plugin API for chat selections, the message box, or chat
  * decorations, so the web client reads and writes the app's own markup. Every
  * host selector is listed in this file; when a Paseo release renames one, this
- * is the place to fix. Checked against Paseo 0.22 and 0.23.
+ * is the place to fix. Checked against Paseo 0.23.2.
  *
  * The plugin typechecks without the DOM library, so the browser APIs it uses
  * are declared here by hand and reached through `web`. Only code under
@@ -34,18 +34,13 @@ export const COMPOSER_ROOT = '[data-testid="message-input-root"]';
  * prompt editor (contenteditable) marked with `data-prompt-editor`.
  */
 export const COMPOSER = "textarea[data-composer-input], [data-prompt-editor]";
-/** Plugin-written ownership marker, placed by the agent's composer pill. */
-export const COMPOSER_AGENT_ATTRIBUTE = "data-annotations-agent-id";
 /** A split-view pane; its tab row names the agent whose chat it shows. */
 const PANE = '[data-testid^="workspace-pane-"]';
 const ACTIVE_AGENT_TAB = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
 /** React's per-node fiber property (React 17 and later). */
 const REACT_FIBER_PREFIX = "__reactFiber$";
-/**
- * The chat's `agentId` owner sits above the composer. Paseo 0.22's composer
- * tree is deeper, so keep the walk comfortably above the old 120-node limit.
- */
+/** The chat's `agentId` owner sits above its DOM nodes, deeper since Paseo 0.22. */
 const FIBER_DEPTH = 500;
 /** The visible workspace, named `workspace-deck-entry-<serverId>:<workspaceId>`. */
 const DECK_ENTRY = '[data-testid^="workspace-deck-entry-"]';
@@ -95,6 +90,7 @@ export interface DomKeyboardEvent extends DomEvent {
   readonly altKey: boolean;
   readonly isComposing: boolean;
   readonly repeat: boolean;
+  readonly keyCode: number;
 }
 
 export type DomListener = (event: DomEvent) => void;
@@ -294,59 +290,79 @@ export function nearestUnique(from: DomElement, selector: string): DomElement | 
 /**
  * The agent whose chat contains `element`. The app renders each chat and
  * composer inside components that take an `agentId` prop, which React keeps
- * on the DOM node's fiber; that works in every layout. The selected agent tab
- * of the pane is the fallback, on wide layouts only.
+ * on the DOM node's fiber; that works in every layout, embedded chats included.
+ * Inside a workspace pane its selected agent tab is the fallback; outside one,
+ * a tab elsewhere on the page would name another chat.
  */
 export function agentIdAround(element: DomElement): string | null {
-  // The composer pill knows its agentId and writes it on the composer root.
-  // This avoids walking Paseo's increasingly deep React component tree.
-  const marked = element.closest(`[${COMPOSER_AGENT_ATTRIBUTE}]`)?.getAttribute(COMPOSER_AGENT_ATTRIBUTE);
-  if (marked) return marked;
-  const fromReact = agentIdFromFiber(element);
+  const fromReact = agentIdFromReact(currentFibers(reactElementFor(element)));
   if (fromReact) return fromReact;
+  if (!element.closest(PANE)) return null;
   const testId = nearestUnique(element, ACTIVE_AGENT_TAB)?.getAttribute("data-testid");
   return testId?.startsWith(AGENT_TAB_PREFIX) ? testId.slice(AGENT_TAB_PREFIX.length) || null : null;
 }
 
-/** Marks the composer root that owns a plugin composer-pill icon. */
-export function composerRootAround(element: DomElement): DomElement | null {
-  const unique = nearestUnique(element, COMPOSER_ROOT);
-  if (unique) return unique;
-  const pane = element.closest(PANE);
-  const visible = pane
-    ? Array.from(pane.querySelectorAll(COMPOSER_ROOT)).filter(isVisible)
-    : [];
-  return visible.length === 1 ? visible[0]! : null;
+/** Tiptap creates the prompt editor's element outside React; the composer around it is React's. */
+function reactElementFor(element: DomElement): DomElement {
+  return element.closest(COMPOSER_ROOT) ?? element;
 }
 
-/** Marks the composer root owned by a plugin pill mounted in its track bar. */
-export function tagComposerOwner(node: unknown, agentId: string): void {
-  if (!agentId || !node || typeof node !== "object" || !("closest" in node)) return;
-  const root = composerRootAround(node as DomElement);
-  root?.setAttribute(COMPOSER_AGENT_ATTRIBUTE, agentId);
-}
-
-function agentIdFromFiber(element: DomElement): string | null {
-  const key = Object.keys(element).find((name) => name.startsWith(REACT_FIBER_PREFIX));
-  let fiber: unknown = key ? Reflect.get(element, key) : null;
-  for (let depth = 0; depth < FIBER_DEPTH && fiber && typeof fiber === "object"; depth += 1) {
+function agentIdFromReact(fibers: readonly object[]): string | null {
+  for (const fiber of fibers.slice(0, FIBER_DEPTH)) {
     const props: unknown = Reflect.get(fiber, "memoizedProps");
     if (props && typeof props === "object" && "agentId" in props) {
       const { agentId } = props;
       if (typeof agentId === "string" && agentId) return agentId;
     }
-    fiber = Reflect.get(fiber, "return");
   }
   return null;
+}
+
+/**
+ * The fibers from `element` up to the root, as last committed; empty when that
+ * cannot be told. React keeps two versions of every fiber and leaves the DOM
+ * node pointing at either one. Paseo shows another agent in a mounted composer,
+ * so the outdated version can still name the agent shown before.
+ */
+function currentFibers(element: DomElement): object[] {
+  const key = Object.keys(element).find((name) => name.startsWith(REACT_FIBER_PREFIX));
+  const path: object[] = [];
+  for (let fiber = key ? objectAt(element, key) : null; fiber; fiber = objectAt(fiber, "return")) {
+    path.push(fiber);
+  }
+  const top = path[path.length - 1];
+  const root = top ? objectAt(top, "stateNode") : null;
+  let parent = root ? objectAt(root, "current") : null;
+  if (!parent) return [];
+  const current = [parent];
+  for (const known of path.slice(0, -1).reverse()) {
+    let child = objectAt(parent, "child");
+    while (child && child !== known && objectAt(child, "alternate") !== known) child = objectAt(child, "sibling");
+    if (!child) return [];
+    current.push(child);
+    parent = child;
+  }
+  return current.reverse();
+}
+
+function objectAt(owner: object, key: string): object | null {
+  const value: unknown = Reflect.get(owner, key);
+  return value && typeof value === "object" ? value : null;
 }
 
 export function visibleTranscripts(): DomElement[] {
   return Array.from(web.document.querySelectorAll(CHAT_SCROLL)).filter(isVisible);
 }
 
-export function composerAround(transcript: DomElement): DomTextArea | null {
-  const input = nearestUnique(transcript, COMPOSER) as DomTextArea | null;
-  return input && !input.readOnly && !input.disabled ? input : null;
+export function composerAround(transcript: DomElement): DomElement | null {
+  const input = nearestUnique(transcript, COMPOSER);
+  return input && isEditable(input) ? input : null;
+}
+
+/** Whether the composer takes text now; Paseo locks it while dictating or creating an agent. */
+export function isEditable(input: DomElement): boolean {
+  if (isTextArea(input)) return !input.readOnly && !input.disabled;
+  return input.getAttribute("contenteditable") !== "false";
 }
 
 /** The transcript row `element` sits in, and what kind of message it shows. */
@@ -497,11 +513,112 @@ export function findPassage(roots: readonly DomElement[], needle: string): DomRa
 // ---------------------------------------------------------------------------
 // Editing the composer
 
+/** One composer's text, whichever editor Paseo mounted in it. */
+export interface ComposerText {
+  read(): string;
+  /** Adds `block` at the end, leaving the caret alone; false when it did not land. */
+  append(block: string): boolean;
+  /** Takes `block` back out, keeping every other edit; false when it is not there. */
+  remove(block: string): boolean;
+}
+
+/** The text of exactly this composer, or null when it cannot be reached. */
+export function composerText(input: DomElement): ComposerText | null {
+  if (isTextArea(input)) return textAreaText(input);
+  const handle = promptEditorHandle(input);
+  return handle && promptEditorText(handle);
+}
+
+function isTextArea(input: DomElement): input is DomTextArea {
+  return input.matches("textarea");
+}
+
+function textAreaText(input: DomTextArea): ComposerText {
+  return {
+    read: () => input.value,
+    append: (block) => insertIntoComposer(input, input.value.length, block),
+    remove(block) {
+      const at = input.value.lastIndexOf(block);
+      if (at < 0) return false;
+      deleteFromComposer(input, at, at + block.length);
+      return true;
+    },
+  };
+}
+
+interface PromptSelection {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The part of Paseo's `MessageInputRef` used here (0.23.2: `composer/input/input.tsx`). */
+interface PromptEditorHandle {
+  getInputSnapshot(): { readonly text: string; readonly selection: PromptSelection };
+  replaceText(text: string, selection: PromptSelection, options: { undoable: boolean }): void;
+}
+
+/**
+ * The handle of the message input that renders this prompt editor.
+ *
+ * The plugin API's `composers({ agentId })` is not enough here. It writes to the
+ * composer mounted last, so with one agent open in an embedded chat and in a
+ * tab the text can land in the other one, and once that one closes it reaches
+ * neither in time. It also reads a draft that trails the editor by a frame.
+ */
+function promptEditorHandle(input: DomElement): PromptEditorHandle | null {
+  for (const fiber of currentFibers(reactElementFor(input)).slice(0, FIBER_DEPTH)) {
+    const ref = objectAt(fiber, "ref");
+    const handle = ref && objectAt(ref, "current");
+    if (handle && isPromptEditorHandle(handle)) return handle;
+    // Past the component that owns this composer, a handle belongs to something else.
+    if (agentIdFromReact([fiber])) return null;
+  }
+  return null;
+}
+
+function isPromptEditorHandle(value: object): value is PromptEditorHandle {
+  return (
+    typeof Reflect.get(value, "getInputSnapshot") === "function" &&
+    typeof Reflect.get(value, "replaceText") === "function"
+  );
+}
+
+function promptEditorText(handle: PromptEditorHandle): ComposerText {
+  const read = () => handle.getInputSnapshot().text;
+  // The block comes and goes on its own, so it stays out of the user's undo history.
+  const replace = (text: string, selection: PromptSelection) =>
+    handle.replaceText(text, selection, { undoable: false });
+  return {
+    read,
+    append(block) {
+      const { text, selection } = handle.getInputSnapshot();
+      replace(text + block, selection);
+      if (read() === text + block) return true;
+      // The editor holds edits back during an IME composition; replace the held one too.
+      replace(text, selection);
+      return false;
+    },
+    remove(block) {
+      const { text, selection } = handle.getInputSnapshot();
+      const at = text.lastIndexOf(block);
+      if (at < 0) return false;
+      const end = at + block.length;
+      const shift = (position: number) =>
+        position >= end ? position - block.length : Math.min(position, at);
+      replace(text.slice(0, at) + text.slice(end), {
+        start: shift(selection.start),
+        end: shift(selection.end),
+      });
+      return true;
+    },
+  };
+}
+
 /**
  * Inserts `text` at `at` through the browser's editing path, so the composer's
  * change handler sees a real edit, then puts the caret back where it was.
  */
-export function insertIntoComposer(input: DomTextArea, at: number, text: string): boolean {
+function insertIntoComposer(input: DomTextArea, at: number, text: string): boolean {
   const before = input.value;
   const caret = [input.selectionStart, input.selectionEnd] as const;
   input.focus({ preventScroll: true });
@@ -518,7 +635,7 @@ export function insertIntoComposer(input: DomTextArea, at: number, text: string)
 }
 
 /** Removes `[start, end)` from the composer through the editing path. */
-export function deleteFromComposer(input: DomTextArea, start: number, end: number): void {
+function deleteFromComposer(input: DomTextArea, start: number, end: number): void {
   const before = input.value;
   const caret = [input.selectionStart, input.selectionEnd] as const;
   input.setSelectionRange(start, end);

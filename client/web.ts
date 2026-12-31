@@ -16,8 +16,6 @@ import {
   web,
   type DomElement,
 } from "./web/dom";
-
-export { tagComposerOwner } from "./web/dom";
 import { installMarkers, type Markers } from "./web/markers";
 import { installPopover, type Passage } from "./web/popover";
 import { installSendHook } from "./web/send-hook";
@@ -81,7 +79,7 @@ export function installWebAnnotations(
   const installed = installMarkers(store, popover.showAnnotation);
   markers = installed;
   installedMarkers = installed;
-  const removeSendHook = installSendHook(client, store);
+  const removeSendHook = installSendHook(store);
 
   return () => {
     if (installedMarkers === installed) installedMarkers = null;

@@ -12,7 +12,7 @@ import { sendMessage } from "./actions";
 import type { AgentObserver } from "./agents";
 import { annotationLabel, excerpt, formatAnnotations } from "./format";
 import type { AnnotationStore } from "./store";
-import { collapseParent, defaultSendBehavior, editAnnotationInChat, tagComposerOwner } from "./web";
+import { collapseParent, defaultSendBehavior, editAnnotationInChat } from "./web";
 import { BADGE_COLOR } from "./web/theme";
 
 type Theme = PluginButtonContentProps["theme"];
@@ -25,17 +25,8 @@ export interface ComposerPills extends AgentObserver {
  * The pill renders as label only, like Tasks and Subagents. The plugin API
  * always reserves an icon slot, so this "icon" removes its own slot on the web.
  */
-function createNoIcon(agentId: string) {
-  return function NoIcon() {
-    return (
-      <View
-        ref={(node) => {
-          collapseParent(node);
-          tagComposerOwner(node, agentId);
-        }}
-      />
-    );
-  };
+function NoIcon() {
+  return <View ref={collapseParent} />;
 }
 
 /**
@@ -75,7 +66,7 @@ export function createComposerPills(client: PluginClientContext, store: Annotati
         agentId: agent.id,
         button: {
           title: "Annotations",
-          icon: createNoIcon(agent.id),
+          icon: NoIcon,
           label: annotationLabel(count),
           visible: count > 0,
           behavior: { kind: "popover", Content },
