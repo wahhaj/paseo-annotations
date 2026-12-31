@@ -5,7 +5,7 @@ import type {
   PluginClientContext,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { useEffect, useRef, type ComponentType } from "react";
+import { useLayoutEffect, useRef, type ComponentType } from "react";
 import { View } from "react-native";
 import type { AgentObserver } from "./agents";
 import { annotationLabel } from "./format";
@@ -71,9 +71,10 @@ export function createComposerPills(
   function PillIcon({ size, color, ...context }: PluginButtonIconProps) {
     const ref = useRef<View>(null);
     const agentId = context.context === "agent" ? context.agentId : null;
-    useEffect(() => (agentId ? placement.addPill(agentId, ref.current) : undefined), [agentId]);
+    // A layout effect, because the web app freezes hidden tabs: that ends layout effects, not others.
+    useLayoutEffect(() => (agentId ? placement.addPill(agentId, ref.current) : undefined), [agentId]);
     return (
-      <View ref={ref}>
+      <View ref={ref} onLayout={placement.changed}>
         <Icon name={ANNOTATIONS_ICON} size={size} color={color} />
       </View>
     );

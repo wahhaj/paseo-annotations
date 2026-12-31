@@ -12,22 +12,30 @@ export interface AgentObserver {
  * one selection gets one toolbar and annotations reach the right daemon.
  */
 export interface AgentDirectory {
+  /** False for archived agents, which the host's list leaves out. */
   has(agentId: string): boolean;
+  subscribe(listener: () => void): () => void;
   dispose(): void;
 }
 
 export function observeAgents(client: PluginClientContext, observer: AgentObserver): AgentDirectory {
   const known = new Set<string>();
+  const listeners = new Set<() => void>();
   const lifetime = new AbortController();
+  const changed = () => {
+    for (const listener of [...listeners]) listener();
+  };
 
   const upsert = (agent: { id: string; workspaceId?: string | null }) => {
     if (!agent.workspaceId) return;
     known.add(agent.id);
     observer.upsert({ id: agent.id, workspaceId: agent.workspaceId });
+    changed();
   };
   const remove = (agentId: string) => {
     known.delete(agentId);
     observer.remove(agentId);
+    changed();
   };
 
   // An owned list subscription delivers existing agents, then updates, and a
@@ -55,9 +63,14 @@ export function observeAgents(client: PluginClientContext, observer: AgentObserv
 
   return {
     has: (agentId) => known.has(agentId),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     dispose() {
       lifetime.abort();
       known.clear();
+      listeners.clear();
     },
   };
 }

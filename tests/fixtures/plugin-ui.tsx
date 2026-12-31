@@ -7,9 +7,14 @@ type Style = Parameters<typeof styleData>[0];
 
 export const Icon = ({ name }: { name: string }) => <i data-icon={name} />;
 
-export function ScrollView(props: { children?: ReactNode; style?: Style; contentContainerStyle?: Style }) {
+export function ScrollView(props: {
+  children?: ReactNode;
+  style?: Style;
+  contentContainerStyle?: Style;
+  nestedScrollEnabled?: boolean;
+}) {
   return (
-    <div data-scroll {...styleData(props.style)}>
+    <div data-scroll data-nested-scroll={props.nestedScrollEnabled} {...styleData(props.style)}>
       <div {...styleData(props.contentContainerStyle)}>{props.children}</div>
     </div>
   );

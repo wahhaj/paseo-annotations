@@ -1,7 +1,8 @@
 import type { PluginChatFooterItemProps, PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import type { AgentDirectory } from "./agents";
 import { annotationLabel } from "./format";
 import type { AnnotationsPanelProps, Theme } from "./panel";
 import { ANNOTATIONS_ICON } from "./pill";
@@ -19,11 +20,13 @@ function maxListHeight(windowHeight: number): number {
 /**
  * The annotations pill for chats without a composer track: those another plugin
  * embeds. It closes the conversation, right above the message box, and opens the
- * same panel in place, since footer items have no popover. Returns cleanup.
+ * same panel in place, since footer items have no popover. An archived agent
+ * has no control, as it has no pill: a message would unarchive it. Returns cleanup.
  */
 export function addChatControl(
   client: PluginClientContext,
   store: AnnotationStore,
+  agents: AgentDirectory,
   placement: Placement,
   Panel: ComponentType<AnnotationsPanelProps>,
 ): () => void {
@@ -34,7 +37,8 @@ export function addChatControl(
 
   function ChatControl({ agentId, theme }: PluginChatFooterItemProps) {
     const count = useSyncExternalStore(subscribe, () => store.pending(agentId).length);
-    return count > 0 ? <Waiting agentId={agentId} theme={theme} count={count} /> : null;
+    const active = useSyncExternalStore(agents.subscribe, () => agents.has(agentId));
+    return active && count > 0 ? <Waiting agentId={agentId} theme={theme} count={count} /> : null;
   }
 
   function Waiting({ agentId, theme, count }: { agentId: string; theme: Theme; count: number }) {
@@ -42,7 +46,7 @@ export function addChatControl(
     const [open, setOpen] = useState(false);
     const { height } = useWindowDimensions();
     const styles = useMemo(() => createStyles(theme), [theme]);
-    useEffect(() => placement.addFooter(agentId, ref.current), [agentId]);
+    useLayoutEffect(() => placement.addFooter(agentId, ref.current), [agentId]);
     const shown = useSyncExternalStore(placement.subscribe, () => placement.needsControl(ref.current));
     const label = annotationLabel(count);
 

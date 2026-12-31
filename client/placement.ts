@@ -8,12 +8,17 @@
  * pill claims the nearest footer of its agent, and a footer that no pill
  * claimed belongs to a chat without a pill.
  *
+ * Paseo keeps hidden tabs mounted, and a tab hidden before its history arrived
+ * has a pill but no footer. So a pill on screen claims only footers on screen,
+ * and a hidden one only hidden footers.
+ *
  * Only elements this plugin rendered are compared; no host markup is read.
  */
 
-/** The part of a DOM element used here. On iOS and Android views have no parents to compare. */
+/** The part of a DOM element used here. Views in older mobile apps have none of it. */
 interface TreeNode {
   readonly parentElement: TreeNode | null;
+  getBoundingClientRect?(): { readonly width: number; readonly height: number };
 }
 
 export interface Placement {
@@ -23,6 +28,8 @@ export interface Placement {
   addFooter(agentId: string, node: unknown): () => void;
   /** Whether the footer's chat has no pill. False until the page has settled. */
   needsControl(node: unknown): boolean;
+  /** An element of the plugin was shown or hidden. */
+  changed(): void;
   /** The agent's pills, in the order they appeared. */
   pills(agentId: string): readonly unknown[];
   subscribe(listener: () => void): () => void;
@@ -43,7 +50,7 @@ export function createPlacement(): Placement {
     timer = null;
     const next = new Set(footers.keys());
     for (const [pill, agentId] of pills) {
-      const candidates = of(footers, agentId);
+      const candidates = of(footers, agentId).filter((footer) => canShareChat(pill, footer));
       if (hasParents(pill)) next.delete(nearest(pill, candidates));
       // Without a tree to compare, a phone shows one chat at a time and the pill is enough.
       else for (const footer of candidates) next.delete(footer);
@@ -70,6 +77,7 @@ export function createPlacement(): Placement {
     addPill: (agentId, node) => add(pills, agentId, node),
     addFooter: (agentId, node) => add(footers, agentId, node),
     needsControl: (node) => unclaimed.has(node),
+    changed,
     pills: (agentId) => of(pills, agentId),
     subscribe(listener) {
       listeners.add(listener);
@@ -85,6 +93,19 @@ export function createPlacement(): Placement {
 
 function hasParents(node: unknown): node is TreeNode {
   return typeof node === "object" && node !== null && "parentElement" in node;
+}
+
+/** One chat's elements are shown and hidden together. Where that cannot be measured, any two may share one. */
+function canShareChat(one: unknown, other: unknown): boolean {
+  const [first, second] = [isShown(one), isShown(other)];
+  return first === null || second === null || first === second;
+}
+
+/** Hidden elements measure nothing at all; an empty one that is shown still has its width. */
+function isShown(node: unknown): boolean | null {
+  if (!hasParents(node) || !node.getBoundingClientRect) return null;
+  const { width, height } = node.getBoundingClientRect();
+  return width > 0 || height > 0;
 }
 
 /** The candidate that shares the deepest ancestor with `from`; null when none shares any. */

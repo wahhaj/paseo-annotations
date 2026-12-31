@@ -35,11 +35,18 @@ for (const name of names) {
 
 // jsdom has no layout. Everything counts as shown except what sits under `display: none`.
 const RECT = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10, x: 0, y: 0 };
-window.Element.prototype.getClientRects = function getClientRects(this: Element) {
-  for (let node: Element | null = this; node; node = node.parentElement) {
-    if ((node as HTMLElement).style?.display === "none") return [] as unknown as DOMRectList;
+const NOTHING = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 };
+const isShown = (element: Element) => {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if ((node as HTMLElement).style?.display === "none") return false;
   }
-  return [RECT] as unknown as DOMRectList;
+  return true;
+};
+window.Element.prototype.getClientRects = function getClientRects(this: Element) {
+  return (isShown(this) ? [RECT] : []) as unknown as DOMRectList;
+};
+window.Element.prototype.getBoundingClientRect = function getBoundingClientRect(this: Element) {
+  return (isShown(this) ? RECT : NOTHING) as DOMRect;
 };
 window.Range.prototype.getClientRects = () => [RECT] as unknown as DOMRectList;
 window.Range.prototype.getBoundingClientRect = () => RECT as DOMRect;

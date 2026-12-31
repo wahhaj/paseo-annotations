@@ -6,12 +6,16 @@
  *   a pill's popover outside the chat.
  * - A chat embedded by another plugin has no pills.
  * - Chat footer items close the conversation in both, with nothing in their
- *   props to tell the two apart.
+ *   props to tell the two apart. They need the chat's history; pills don't.
+ * - A hidden tab stays mounted under `display: none`, and the web app then
+ *   freezes it (`panels/retained-chat-content.web.tsx`).
+ * - An archived agent leaves the host's agent list, and its chats lose their
+ *   pills and message box but keep the footer items. A message unarchives it.
  */
 
 import "./page";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import contribute from "../../index.client";
@@ -41,15 +45,53 @@ const theme = {
   ),
 };
 
+const never = new Promise<never>(() => {});
+
+function Suspended({ when, children }: { when: boolean; children: ReactNode }) {
+  if (when) throw never;
+  return children;
+}
+
+/** Like Paseo's `RetainedPanel` with a web `RetainedChatContent` in it. */
+function Retained({ active, children }: { active: boolean; children: ReactNode }) {
+  const [frozen, setFrozen] = useState(!active);
+  useEffect(() => setFrozen(!active), [active]);
+  return (
+    <div style={{ display: active ? "flex" : "none" }}>
+      <Suspense fallback={null}>
+        <Suspended when={!active && frozen}>{children}</Suspended>
+      </Suspense>
+    </div>
+  );
+}
+
+interface ChatProps {
+  agentId: string;
+  surface: string;
+  hidden?: boolean;
+  /** The history has not arrived. */
+  loading?: boolean;
+}
+
 export interface AppOptions {
+  /** Agents that are archived from the start. */
+  archived?: readonly string[];
   annotations: readonly Annotation[];
   /** An app from before chat footer items. */
   withoutFooterItems?: boolean;
 }
 
 /** Starts the plugin; `show` puts chats on screen. */
-export async function startApp(agentIds: readonly string[], { annotations, withoutFooterItems }: AppOptions) {
+export async function startApp(agentIds: readonly string[], { annotations, withoutFooterItems, archived: alreadyArchived = [] }: AppOptions) {
   const saved = new Map(annotations.map((annotation) => [annotation.id, annotation]));
+  const archived = new Set(alreadyArchived);
+  const describe = (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    status: "idle",
+    archivedAt: archived.has(id) ? "2026-01-01T00:00:00.000Z" : null,
+  });
+  let update = (_message: unknown) => {};
   const sent: { agentId: string; text: string }[] = [];
   const pills = new Set<Pill>();
   let footer: ComponentType<Record<string, unknown>> | null = null;
@@ -64,12 +106,15 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
     agents: {
       list: async () => ({
         subscription: {
-          subscribe: ({ snapshot }: { snapshot(page: unknown): void }) =>
-            snapshot({ entries: agentIds.map((id) => ({ agent: { id, workspaceId: "workspace" } })) }),
+          subscribe(observer: { snapshot(page: unknown): void; update(message: unknown): void }) {
+            update = observer.update;
+            const listed = agentIds.filter((id) => !archived.has(id));
+            observer.snapshot({ entries: listed.map((id) => ({ agent: describe(id) })) });
+          },
         },
       }),
       ref: (agentId: string) => ({
-        refresh: async () => ({ agent: { status: "idle" } }),
+        refresh: async () => ({ agent: describe(agentId) }),
         send: async (text: string) => void sent.push({ agentId, text }),
       }),
     },
@@ -114,9 +159,10 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
       return () => listeners.delete(listener);
     }, () => version);
 
-  function Conversation({ agentId }: { agentId: string }) {
+  function Conversation({ agentId, loading }: { agentId: string; loading?: boolean }) {
     useApp();
     const Footer = footer;
+    if (loading) return null;
     return (
       <div data-testid="agent-chat-scroll">
         <div data-message-id="message-1">Some text, the marked passage, and more text.</div>
@@ -149,18 +195,20 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
       ));
   }
 
-  const Tab = ({ agentId, surface }: { agentId: string; surface: string }) => (
+  const Tab = ({ agentId, surface, hidden = false, loading }: ChatProps) => (
     <section data-surface={surface}>
-      <Conversation agentId={agentId} />
-      <div>
-        <Pills agentId={agentId} />
-        <div data-testid="message-input-root" />
-      </div>
+      <Retained active={!hidden}>
+        <Conversation agentId={agentId} loading={loading} />
+        <div>
+          <Pills agentId={agentId} />
+          <div data-testid="message-input-root" />
+        </div>
+      </Retained>
     </section>
   );
-  const Embed = ({ agentId, surface }: { agentId: string; surface: string }) => (
+  const Embed = ({ agentId, surface, loading }: ChatProps) => (
     <section data-surface={surface}>
-      <Conversation agentId={agentId} />
+      <Conversation agentId={agentId} loading={loading} />
       <div data-testid="message-input-root" />
     </section>
   );
@@ -174,6 +222,17 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
     Embed,
     sent,
     saved,
+    /** Archives the agent; with `unheard`, the plugin has not been told yet. */
+    async archive(agentId: string, { unheard = false } = {}) {
+      archived.add(agentId);
+      if (!unheard) update({ type: "agent_update", payload: { kind: "remove", agentId } });
+      await settled();
+    },
+    async unarchive(agentId: string) {
+      archived.delete(agentId);
+      update({ type: "agent_update", payload: { kind: "upsert", agent: describe(agentId) } });
+      await settled();
+    },
     async show(content: ReactNode) {
       flushSync(() => root.render(content));
       await settled();
@@ -198,7 +257,7 @@ const buttons = (scope: ParentNode, name: string | RegExp) =>
 /** One chat's annotations control and the panel it opens. */
 export function menu(surface: string) {
   const section = document.querySelector<HTMLElement>(`[data-surface="${surface}"]`)!;
-  const pills = () => buttons(section, /^\d+ annotations?$/);
+  const pills = () => buttons(section, /^\d+ annotations?$/).filter((pill) => pill.getClientRects().length > 0);
   const panel = (): ParentNode =>
     section.querySelector("[data-scroll]") ? section : (document.querySelector("[data-popover]") ?? section);
   return {

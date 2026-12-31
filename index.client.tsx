@@ -13,13 +13,13 @@ export default function contribute(client: PluginClientContext) {
   const placement = createPlacement();
   const Panel = createAnnotationsPanel(store);
   const pills = createComposerPills(client, store, placement, Panel);
-  const removeChatControl = addChatControl(client, store, placement, Panel);
   const agents = observeAgents(client, pills);
+  const removeChatControl = addChatControl(client, store, agents, placement, Panel);
   const removeWeb = installWebAnnotations(client, store, agents);
   return () => {
     removeWeb();
-    agents.dispose();
     removeChatControl();
+    agents.dispose();
     pills.dispose();
     placement.dispose();
   };

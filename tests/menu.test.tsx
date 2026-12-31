@@ -1,6 +1,7 @@
 import { menu, settled, startApp, type AppOptions } from "./fixtures/app";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { sendMessage } from "../client/actions";
 import { formatAnnotations } from "../client/format";
 import { createPlacement, nearest } from "../client/placement";
 import type { Annotation } from "../shared/annotations";
@@ -86,6 +87,46 @@ describe("the annotations control", () => {
     assert.equal(menu("embed").controls().length, 1);
   });
 
+  for (const [when, first] of [
+    ["before the embed opened", { hidden: true, loading: true }],
+    ["while the embed was open", { loading: true }],
+  ] as const) {
+    it(`stays in the embed when the agent's tab was hidden without its history, ${when}`, async () => {
+      const { Tab, Embed, show } = await start(both);
+      const embed = <Embed key="embed" agentId={COORDINATOR} surface="embed" />;
+      const tab = (props: { hidden?: boolean; loading?: boolean }) => (
+        <Tab key="tab" agentId={COORDINATOR} surface="tab" {...props} />
+      );
+      await show(<main>{[tab({ loading: true })]}</main>);
+      await show(<main>{[tab(first), embed]}</main>);
+      // The history arrives while the tab is hidden, and frozen.
+      await show(<main>{[tab({ hidden: true, loading: true }), embed]}</main>);
+      await show(<main>{[tab({ hidden: true }), embed]}</main>);
+      assert.deepEqual(menu("embed").controls(), ["2 annotations"]);
+      assert.deepEqual(menu("tab").controls(), []);
+      await show(<main>{[tab({}), embed]}</main>);
+      assert.deepEqual([menu("tab").controls().length, menu("embed").controls().length], [1, 1]);
+    });
+  }
+
+  it("is absent for an archived agent until it is unarchived", async () => {
+    const { Tab, Embed, show, archive, unarchive } = await start([...both, note("b1", WORKER)], { archived: [WORKER] });
+    await show([
+      <Tab key="1" agentId={COORDINATOR} surface="tab" />,
+      <Embed key="2" agentId={COORDINATOR} surface="embed" />,
+      <Embed key="3" agentId={WORKER} surface="worker" />,
+    ]);
+    const counts = () => ["tab", "embed", "worker"].map((surface) => menu(surface).controls().length);
+    assert.deepEqual(counts(), [1, 1, 0]);
+    await menu("embed").toggle();
+    await archive(COORDINATOR);
+    assert.deepEqual(counts(), [0, 0, 0]);
+    assert.ok(!menu("embed").has(SEND));
+    assert.deepEqual([status("a1"), status("a2"), status("b1")], ["pending", "pending", "pending"]);
+    await unarchive(COORDINATOR);
+    assert.deepEqual(counts(), [1, 1, 0]);
+  });
+
   it("is absent where nothing waits", async () => {
     const { Tab, Embed, show } = await start([note("a1", COORDINATOR)]);
     await show([
@@ -157,6 +198,15 @@ describe("the panel's actions with one agent in a tab and an embed, and another 
     assert.equal(app.sent.length, 1);
   });
 
+  it("sends nothing to an agent archived a moment ago", async () => {
+    await open();
+    await menu("embed").toggle();
+    await app.archive(COORDINATOR, { unheard: true });
+    await menu("embed").press(SEND);
+    assert.deepEqual(app.sent, []);
+    assert.deepEqual([status("a1"), status("a2")], ["pending", "pending"]);
+  });
+
   it("deletes one annotation and keeps the panel open for the rest", async () => {
     await open();
     await menu("embed").toggle();
@@ -186,6 +236,29 @@ describe("the panel's actions with one agent in a tab and an embed, and another 
   }
 });
 
+it("drops a queued message when the agent is archived before its turn ends", async () => {
+  const sent: string[] = [];
+  let archivedAt: string | null = null;
+  let finish = () => {};
+  const agent = {
+    refresh: async () => ({ agent: { status: "running", archivedAt } }),
+    waitForFinish: () => new Promise<void>((resolve) => (finish = resolve)),
+    send: async (text: string) => void sent.push(text),
+  };
+  const paseo = { agents: { ref: () => agent } } as unknown as Parameters<typeof sendMessage>[0];
+  assert.equal(await sendMessage(paseo, WORKER, "first", "queue"), "queued");
+  finish();
+  await settled();
+  assert.deepEqual(sent, ["first"]);
+  await sendMessage(paseo, WORKER, "second", "queue");
+  archivedAt = "2026-01-01T00:00:00.000Z";
+  finish();
+  await settled();
+  assert.deepEqual(sent, ["first"]);
+  await assert.rejects(sendMessage(paseo, WORKER, "third", "steer"), /archived/);
+  assert.deepEqual(sent, ["first"]);
+});
+
 describe("the panel's layout", () => {
   const styleOf = (element: Element) => JSON.parse(element.getAttribute("data-style") ?? "{}") as Record<string, number>;
 
@@ -211,6 +284,7 @@ describe("the panel's layout", () => {
       assert.ok(styleOf(footer).padding! >= 8);
       assert.ok(styleOf(list.firstElementChild!).padding! >= 8);
       assert.deepEqual([...footer.querySelectorAll("button")].map((button) => button.textContent), ["Clear all", "Send now"]);
+      assert.equal(list.getAttribute("data-nested-scroll"), "true", "Android scrolls the conversation around it otherwise");
       // A popover bounds its content; the inline panel has to bound its own list.
       assert.equal(styleOf(list).maxHeight !== undefined, surface === "embed");
 
@@ -235,6 +309,31 @@ describe("telling chats apart", () => {
     assert.equal(nearest(from, []), null);
     assert.equal(nearest(from, [document.createElement("a")]), null);
     assert.equal(nearest(undefined, [near]), null);
+  });
+
+  it("pairs hidden pills with hidden footers only, and again when that changes", async () => {
+    // As on a phone, where hidden tabs are not frozen.
+    const placement = createPlacement();
+    const screen = document.body.appendChild(document.createElement("div"));
+    screen.innerHTML = "<p><i></i></p><p><s></s></p>";
+    const tab = screen.querySelector("p")!;
+    const [pill, embedded] = [screen.querySelector("i"), screen.querySelector("s")];
+    placement.addPill(COORDINATOR, pill);
+    placement.addFooter(COORDINATOR, embedded);
+    await settled();
+    assert.equal(placement.needsControl(embedded), false);
+    tab.style.display = "none";
+    placement.changed();
+    await settled();
+    assert.equal(placement.needsControl(embedded), true);
+    const own = tab.appendChild(document.createElement("u"));
+    placement.addFooter(COORDINATOR, own);
+    tab.style.display = "";
+    placement.changed();
+    await settled();
+    assert.deepEqual([placement.needsControl(own), placement.needsControl(embedded)], [false, true]);
+    placement.dispose();
+    screen.remove();
   });
 
   it("without a DOM, shows the footer control only while the agent has no pill", async () => {

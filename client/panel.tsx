@@ -68,6 +68,8 @@ export function createAnnotationsPanel(store: AnnotationStore): ComponentType<An
     return (
       <View style={styles.panel}>
         <ScrollView
+          // An embedded chat puts the list inside its own scrolling conversation, which on Android takes the drag otherwise.
+          nestedScrollEnabled
           style={[styles.list, maxListHeight === undefined ? null : { maxHeight: maxListHeight }]}
           contentContainerStyle={styles.listContent}
         >

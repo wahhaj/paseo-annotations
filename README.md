@@ -48,7 +48,7 @@ Paseo (checked up to 0.23.2) has no plugin API for chat selections, the message 
 - `markers.ts` tints annotated passages through the CSS Custom Highlight API and pins numbered badges to waiting ones, styled after Paseo's browser annotation badges.
 - `send-hook.ts` appends waiting annotations to the composer on Enter or the send button, and takes them back out when the press did not send. It reads and writes only the composer that was pressed, because one agent can be open in a pane and in a chat embedded by another plugin at the same time.
 
-Paseo shows no composer pills in a chat that another plugin embeds with `AgentChat`. Chat footer items appear there, but also in ordinary tabs, and their props do not say which. So the plugin adds a footer item everywhere and compares the position of its own elements: a footer next to a composer pill stays empty.
+Paseo shows no composer pills in a chat that another plugin embeds with `AgentChat`. Chat footer items appear there, but also in ordinary tabs, and their props do not say which. So the plugin adds a footer item everywhere and compares the position of its own elements: a footer next to a composer pill stays empty. Hidden tabs stay mounted, so only elements that are both on screen, or both hidden, are paired. Archived agents get no control in either place, because Paseo unarchives an agent to deliver a message to it.
 
 With the plugin on several hosts, each installation only handles chats of agents on its own host (`client/agents.ts`).
 

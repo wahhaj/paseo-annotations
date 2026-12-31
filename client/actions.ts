@@ -13,7 +13,8 @@ const QUEUE_WAIT_MS = 6 * 60 * 60 * 1000;
 /**
  * Sends `text` as an ordinary user message, the way the composer would with
  * the user's Default send setting. A queued message waits in this client until
- * the current turn ends, and is lost if the app reloads first.
+ * the current turn ends, and is lost if the app reloads first. An archived
+ * agent gets no message, because Paseo would unarchive it to deliver one.
  */
 export async function sendMessage(
   paseo: PaseoApi,
@@ -22,11 +23,17 @@ export async function sendMessage(
   behavior: SendBehavior,
 ): Promise<"sent" | "queued"> {
   const agent = paseo.agents.ref(agentId);
+  const readUnarchived = async () => {
+    const snapshot = (await agent.refresh())?.agent;
+    if (snapshot?.archivedAt) throw new Error("This agent is archived. Unarchive it to send the annotations.");
+    return snapshot;
+  };
+  const status = (await readUnarchived())?.status;
   if (behavior === "queue") {
-    const status = (await agent.refresh())?.agent.status;
     if (status === "running" || status === "initializing") {
       void agent
         .waitForFinish(QUEUE_WAIT_MS)
+        .then(readUnarchived)
         .then(() => agent.send(text, { activeTurnBehavior: "interrupt" }))
         .catch((cause: unknown) => logError("Queued message was not sent", cause));
       return "queued";
