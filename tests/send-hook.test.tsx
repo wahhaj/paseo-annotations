@@ -227,6 +227,8 @@ describe("a press that sends nothing", () => {
   it("adds nothing to the undo history", async () => {
     open(<EmbeddedChat agentId={COORDINATOR} surface="main" busy />);
     chat("main").type("Draft");
+    // The editor joins edits made within half a second into one undo step, which would hide the block's.
+    await new Promise((resolve) => setTimeout(resolve, 600));
     await unchanged({ press: () => chat("main").key("Enter"), text: "Draft" });
     chat("main").undo();
     assert.equal(chat("main").text(), "");
