@@ -1,10 +1,10 @@
 import { menu, settled, startApp, type AppOptions } from "./fixtures/app";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { sendMessage } from "../client/actions";
 import { formatAnnotations } from "../client/format";
 import { createPlacement, nearest } from "../client/placement";
 import type { Annotation } from "../shared/annotations";
+import { toasts } from "./fixtures/plugin-ui";
 
 const COORDINATOR = "agent-coordinator";
 const WORKER = "agent-worker";
@@ -34,7 +34,10 @@ async function start(annotations: Annotation[], options: Partial<AppOptions> = {
 
 const status = (id: string) => app.saved.get(id)?.status;
 
-afterEach(() => app?.stop());
+afterEach(() => {
+  app?.stop();
+  toasts.length = 0;
+});
 
 describe("the annotations control", () => {
   const both = [note("a1", COORDINATOR), note("a2", COORDINATOR)];
@@ -236,27 +239,105 @@ describe("the panel's actions with one agent in a tab and an embed, and another 
   }
 });
 
-it("drops a queued message when the agent is archived before its turn ends", async () => {
-  const sent: string[] = [];
-  let archivedAt: string | null = null;
-  let finish = () => {};
-  const agent = {
-    refresh: async () => ({ agent: { status: "running", archivedAt } }),
-    waitForFinish: () => new Promise<void>((resolve) => (finish = resolve)),
-    send: async (text: string) => void sent.push(text),
-  };
-  const paseo = { agents: { ref: () => agent } } as unknown as Parameters<typeof sendMessage>[0];
-  assert.equal(await sendMessage(paseo, WORKER, "first", "queue"), "queued");
-  finish();
-  await settled();
-  assert.deepEqual(sent, ["first"]);
-  await sendMessage(paseo, WORKER, "second", "queue");
-  archivedAt = "2026-01-01T00:00:00.000Z";
-  finish();
-  await settled();
-  assert.deepEqual(sent, ["first"]);
-  await assert.rejects(sendMessage(paseo, WORKER, "third", "steer"), /archived/);
-  assert.deepEqual(sent, ["first"]);
+describe("Send now while the agent works, with Queue as the default send", () => {
+  const annotations = [note("a1", COORDINATOR), note("a2", COORDINATOR)];
+
+  async function open(): Promise<void> {
+    const { Tab, Embed, show, host } = await start(annotations);
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ sendBehavior: "queue" }));
+    host.status = "running";
+    await show([
+      <Tab key="1" agentId={COORDINATOR} surface="tab" />,
+      <Embed key="2" agentId={COORDINATOR} surface="embed" />,
+    ]);
+    await menu("embed").toggle();
+  }
+
+  afterEach(() => localStorage.clear());
+
+  it("puts the message in Paseo's queue, and marks the annotations sent once that has it", async () => {
+    await open();
+    let accept = () => {};
+    app.host.accepting = new Promise((resolve) => (accept = resolve));
+    await menu("embed").press(SEND);
+    assert.deepEqual([app.sent.length, status("a1"), status("a2")], [0, "pending", "pending"]);
+    assert.deepEqual(menu("tab").controls(), ["2 annotations"]);
+    accept();
+    await settled();
+    assert.deepEqual(app.sent, [{ agentId: COORDINATOR, text: formatAnnotations(annotations) }]);
+    assert.deepEqual(app.host.behaviors, ["queue"]);
+    assert.deepEqual([status("a1"), status("a2")], ["sent", "sent"]);
+    const [first, second] = ["a1", "a2"].map((id) => app.saved.get(id)?.queuedAs);
+    assert.ok(first && first === second, "the daemon is told which message to follow");
+  });
+
+  it("delivers them once when only the host's answer got lost, even if the turn ended since", async () => {
+    await open();
+    app.host.losesAnswers = true;
+    await menu("embed").press(SEND);
+    assert.deepEqual([app.sent.length, status("a1"), status("a2")], [1, "pending", "pending"]);
+    assert.match(toasts.join(), /Timeout/);
+    app.host.losesAnswers = false;
+    app.host.status = "idle";
+    await menu("embed").press(SEND);
+    assert.deepEqual([app.sent.length, status("a1"), status("a2")], [1, "sent", "sent"]);
+    assert.equal(toasts.length, 1);
+  });
+
+  it("can send them again after the daemon put them back because the agent was archived", async () => {
+    await open();
+    await menu("embed").press(SEND);
+    await app.archive(COORDINATOR);
+    for (const id of ["a1", "a2"]) app.saved.set(id, note(id, COORDINATOR));
+    await app.unarchive(COORDINATOR);
+    assert.deepEqual(menu("embed").controls(), ["2 annotations"]);
+    await menu("embed").toggle();
+    await menu("embed").press(SEND);
+    assert.equal(app.sent.length, 2);
+    assert.deepEqual([status("a1"), status("a2")], ["sent", "sent"]);
+  });
+
+  it("keeps the annotations when the host refuses the message, and can send them again", async () => {
+    await open();
+    app.host.refuses = true;
+    await menu("embed").press(SEND);
+    assert.deepEqual([status("a1"), status("a2")], ["pending", "pending"]);
+    assert.deepEqual(toasts, ["The host refused the message."]);
+    app.host.refuses = false;
+    await menu("embed").press(SEND);
+    assert.equal(app.sent.length, 1);
+    assert.deepEqual([status("a1"), status("a2")], ["sent", "sent"]);
+  });
+
+  it("does not send them again when the host has the message but marking them sent fails", async () => {
+    await open();
+    app.host.cannotSave = true;
+    await menu("embed").press(SEND);
+    assert.deepEqual([app.sent.length, status("a1"), status("a2")], [1, "pending", "pending"]);
+    assert.match(toasts.join(), /were sent, but/);
+    app.host.cannotSave = false;
+    // They left the menu and came back, which closed it.
+    await menu("embed").toggle();
+    await menu("embed").press(SEND);
+    assert.equal(app.sent.length, 1);
+  });
+
+  it("queues nothing for an archived agent", async () => {
+    await open();
+    await app.archive(COORDINATOR, { unheard: true });
+    await menu("embed").press(SEND);
+    assert.deepEqual(app.sent, []);
+    assert.deepEqual([status("a1"), status("a2")], ["pending", "pending"]);
+    assert.match(toasts.join(), /archived/);
+  });
+
+  it("starts a turn right away when the agent is idle", async () => {
+    await open();
+    app.host.status = "idle";
+    await menu("embed").press(SEND);
+    assert.deepEqual(app.host.behaviors, ["interrupt"]);
+    assert.equal(app.saved.get("a1")?.queuedAs, undefined);
+  });
 });
 
 describe("the panel's layout", () => {

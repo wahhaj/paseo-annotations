@@ -30,4 +30,7 @@ export function TextInput(props: { value: string; onChangeText(text: string): vo
   );
 }
 
-export const useToast = () => ({ show() {}, error() {} });
+/** The errors shown to the user. */
+export const toasts: string[] = [];
+
+export const useToast = () => ({ show() {}, error: (message: string) => void toasts.push(message) });

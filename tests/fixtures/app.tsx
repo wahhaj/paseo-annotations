@@ -11,6 +11,8 @@
  *   freezes it (`panels/retained-chat-content.web.tsx`).
  * - An archived agent leaves the host's agent list, and its chats lose their
  *   pills and message box but keep the footer items. A message unarchives it.
+ * - A send resolves once the host has accepted the message, also into its queue.
+ *   The host delivers a message id once, and refuses it with another request.
  */
 
 import "./page";
@@ -85,14 +87,26 @@ export interface AppOptions {
 export async function startApp(agentIds: readonly string[], { annotations, withoutFooterItems, archived: alreadyArchived = [] }: AppOptions) {
   const saved = new Map(annotations.map((annotation) => [annotation.id, annotation]));
   const archived = new Set(alreadyArchived);
+  /** What the host does with messages; `accepting` holds its answers back. */
+  const host = {
+    status: "idle",
+    refuses: false,
+    /** The host takes the message, but its answer never arrives. */
+    losesAnswers: false,
+    /** Saving annotations fails. */
+    cannotSave: false,
+    accepting: Promise.resolve(),
+    behaviors: [] as (string | undefined)[],
+  };
   const describe = (id: string) => ({
     id,
     workspaceId: "workspace",
-    status: "idle",
+    status: host.status,
     archivedAt: archived.has(id) ? "2026-01-01T00:00:00.000Z" : null,
   });
   let update = (_message: unknown) => {};
   const sent: { agentId: string; text: string }[] = [];
+  const accepted = new Map<string, string>();
   const pills = new Set<Pill>();
   let footer: ComponentType<Record<string, unknown>> | null = null;
   let version = 0;
@@ -115,13 +129,26 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
       }),
       ref: (agentId: string) => ({
         refresh: async () => ({ agent: describe(agentId) }),
-        send: async (text: string) => void sent.push({ agentId, text }),
+        async send(text: string, options?: { activeTurnBehavior?: string; messageId?: string }) {
+          await host.accepting;
+          if (host.refuses) throw new Error("The host refused the message.");
+          const request = JSON.stringify([agentId, text, options?.activeTurnBehavior]);
+          const messageId = options?.messageId ?? `unnamed-${sent.length}`;
+          if ((accepted.get(messageId) ?? request) !== request) throw new Error("agent_request_key_conflict");
+          if (!accepted.has(messageId)) {
+            accepted.set(messageId, request);
+            sent.push({ agentId, text });
+            host.behaviors.push(options?.activeTurnBehavior);
+          }
+          if (host.losesAnswers) throw new Error("Timeout waiting for message");
+        },
       }),
     },
   };
   const client = {
     paseo,
     async rpc({ name }: { name: string }, input: { annotations?: Annotation[]; ids?: string[] }) {
+      if (host.cannotSave && input.annotations) throw new Error("Could not save.");
       for (const annotation of input.annotations ?? []) saved.set(annotation.id, annotation);
       for (const id of input.ids ?? []) saved.delete(id);
       return name === "annotations.list" ? { annotations: [...saved.values()] } : {};
@@ -222,6 +249,7 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
     Embed,
     sent,
     saved,
+    host,
     /** Archives the agent; with `unheard`, the plugin has not been told yet. */
     async archive(agentId: string, { unheard = false } = {}) {
       archived.add(agentId);

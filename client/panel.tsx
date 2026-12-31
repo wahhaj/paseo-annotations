@@ -4,7 +4,7 @@ import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/r
 import { useMemo, useState, useSyncExternalStore, type ComponentType } from "react";
 import { Platform, Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import type { Annotation } from "../shared/annotations";
-import { sendMessage } from "./actions";
+import { sendMessage, type Unconfirmed } from "./actions";
 import { excerpt, formatAnnotations } from "./format";
 import type { AnnotationStore } from "./store";
 import { defaultSendBehavior, editAnnotationInChat } from "./web";
@@ -33,8 +33,7 @@ const QUOTE_LIMIT = 240;
 /** The agent's waiting annotations, the same in the pill's popover and in an embedded chat. */
 export function createAnnotationsPanel(store: AnnotationStore): ComponentType<AnnotationsPanelProps> {
   const subscribe = (listener: () => void) => store.subscribe(listener);
-  /** Agents with a send under way: two chats of one agent have a panel each. */
-  const sendingTo = new Set<string>();
+  const unconfirmed: Unconfirmed = new Map();
 
   return function AnnotationsPanel({ agentId, theme, chat, maxListHeight, close, onReveal }: AnnotationsPanelProps) {
     const pending = usePending(store, agentId);
@@ -48,18 +47,29 @@ export function createAnnotationsPanel(store: AnnotationStore): ComponentType<An
       toast.error(error instanceof Error ? error.message : fallback);
 
     const sendNow = async () => {
-      if (sendingTo.has(agentId) || pending.length === 0) return;
-      sendingTo.add(agentId);
+      // Another panel of this agent may be sending some already.
+      const annotations = store.sendable(agentId);
+      if (annotations.length === 0) return;
+      const ids = annotations.map((annotation) => annotation.id);
+      const release = store.hold(ids);
       setSending(true);
       try {
-        const outcome = await sendMessage(paseo, agentId, formatAnnotations(pending), defaultSendBehavior());
-        await store.markSent(agentId, pending.map((annotation) => annotation.id));
-        if (outcome === "queued") toast.show("Queued, sends when the current turn ends");
+        const text = formatAnnotations(annotations);
+        const message = { key: JSON.stringify([ids, text]), text };
+        const { queuedAs } = await sendMessage(paseo, agentId, message, defaultSendBehavior(), unconfirmed).catch(
+          (error: unknown) => {
+            release();
+            throw error;
+          },
+        );
+        await store.markSent(agentId, ids, queuedAs).catch(() => {
+          throw new Error("The annotations were sent, but that could not be saved. Clear them if they still show as waiting.");
+        });
+        if (queuedAs) toast.show("Queued, sends when the current turn ends");
         close();
       } catch (error) {
         report("Could not send the annotations")(error);
       } finally {
-        sendingTo.delete(agentId);
         setSending(false);
       }
     };

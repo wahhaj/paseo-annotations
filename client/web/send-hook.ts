@@ -52,7 +52,7 @@ export function installSendHook(store: AnnotationStore): () => void {
     if (!isEditable(input)) return;
     const agentId = agentIdAround(input);
     if (!agentId) return;
-    const annotations = store.pending(agentId);
+    const annotations = store.sendable(agentId);
     if (annotations.length === 0) return;
     const composer = composerText(input);
     if (!composer) {

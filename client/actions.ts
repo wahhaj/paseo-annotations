@@ -1,46 +1,51 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { buildNewChatSystemPrompt, excerpt, type ChatTurn } from "./format";
-import { logError } from "./log";
 
 type PaseoApi = PluginClientContext["paseo"];
 
 /** Settings → Sending → Default send: what sending does while the agent runs. */
 export type SendBehavior = "interrupt" | "steer" | "queue";
 
-/** Long enough for any turn; the wait ends early when the agent needs attention. */
-const QUEUE_WAIT_MS = 6 * 60 * 60 * 1000;
+// Paseo provides `crypto` on every platform.
+declare const crypto: { randomUUID(): string };
+
+/**
+ * Ids of messages the host did not confirm queueing, by content. It may have
+ * one all the same, when only its answer got lost. It delivers an id once, so
+ * trying again under the same id cannot deliver the message twice.
+ */
+export type Unconfirmed = Map<string, string>;
 
 /**
  * Sends `text` as an ordinary user message, the way the composer would with
- * the user's Default send setting. A queued message waits in this client until
- * the current turn ends, and is lost if the app reloads first. An archived
- * agent gets no message, because Paseo would unarchive it to deliver one.
+ * the user's Default send setting; resolves once the host has accepted it. A
+ * queued message is in Paseo's own queue by then, and its id is returned: it
+ * survives a reload and shows above the message box. Hosts before 0.18.2 have
+ * no such queue and refuse it. An archived agent gets no message, because
+ * Paseo would unarchive it to deliver one.
  */
 export async function sendMessage(
   paseo: PaseoApi,
   agentId: string,
-  text: string,
+  { key, text }: { key: string; text: string },
   behavior: SendBehavior,
-): Promise<"sent" | "queued"> {
+  unconfirmed: Unconfirmed,
+): Promise<{ queuedAs?: string }> {
   const agent = paseo.agents.ref(agentId);
-  const readUnarchived = async () => {
-    const snapshot = (await agent.refresh())?.agent;
-    if (snapshot?.archivedAt) throw new Error("This agent is archived. Unarchive it to send the annotations.");
-    return snapshot;
-  };
-  const status = (await readUnarchived())?.status;
-  if (behavior === "queue") {
-    if (status === "running" || status === "initializing") {
-      void agent
-        .waitForFinish(QUEUE_WAIT_MS)
-        .then(readUnarchived)
-        .then(() => agent.send(text, { activeTurnBehavior: "interrupt" }))
-        .catch((cause: unknown) => logError("Queued message was not sent", cause));
-      return "queued";
-    }
+  const snapshot = (await agent.refresh())?.agent;
+  if (snapshot?.archivedAt) throw new Error("This agent is archived. Unarchive it to send the annotations.");
+  const running = snapshot?.status === "running" || snapshot?.status === "initializing";
+  const earlier = unconfirmed.get(key);
+  // The same id must come with the same request, so a retry is queued even if the turn has ended.
+  if (behavior === "queue" && (running || earlier)) {
+    const messageId = earlier ?? crypto.randomUUID();
+    unconfirmed.set(key, messageId);
+    await agent.send(text, { activeTurnBehavior: "queue", messageId });
+    unconfirmed.delete(key);
+    return { queuedAs: messageId };
   }
   await agent.send(text, { activeTurnBehavior: behavior === "steer" ? "steer" : "interrupt" });
-  return "sent";
+  return {};
 }
 
 export interface NewChat {

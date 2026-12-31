@@ -23,6 +23,8 @@ export const annotationSchema = z.object({
   comment: z.string(),
   /** Pending annotations wait in the composer; sent ones went out with a message. */
   status: z.enum(["pending", "sent"]),
+  /** The message carrying a sent annotation, while that waits in Paseo's queue. */
+  queuedAs: z.string().min(1).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

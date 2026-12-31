@@ -8,6 +8,8 @@ Select text in a chat and a small toolbar appears:
 
 While the card is open the selected text stays marked in the chat. Waiting annotations get numbered blue badges on their passages. Click a badge or the tinted text to edit or delete an annotation. The pill opens a panel that lists the waiting annotations, with Clear all and Send now below them.
 
+Send now follows Paseo's Default send setting. With Queue, the message waits in Paseo's queue until the agent's turn ends, even if you close the app. If the agent is archived before that, its annotations wait again and are back in the pill once you unarchive it.
+
 In a chat that another plugin shows on its own screen, the same pill sits at the end of the conversation and opens the panel in place.
 
 ## Where it works

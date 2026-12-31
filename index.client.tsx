@@ -13,7 +13,18 @@ export default function contribute(client: PluginClientContext) {
   const placement = createPlacement();
   const Panel = createAnnotationsPanel(store);
   const pills = createComposerPills(client, store, placement, Panel);
-  const agents = observeAgents(client, pills);
+  const gone = new Set<string>();
+  const agents = observeAgents(client, {
+    upsert(agent) {
+      // While it was archived, the daemon may have put its queued annotations back.
+      if (gone.delete(agent.id)) void store.load();
+      pills.upsert(agent);
+    },
+    remove(agentId) {
+      gone.add(agentId);
+      pills.remove(agentId);
+    },
+  });
   const removeChatControl = addChatControl(client, store, agents, placement, Panel);
   const removeWeb = installWebAnnotations(client, store, agents);
   return () => {

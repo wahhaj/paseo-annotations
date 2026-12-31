@@ -13,11 +13,14 @@ const WORKER = "agent-worker";
 let store: AnnotationStore;
 let screen: Screen | null = null;
 let removeHook: () => void;
+/** The daemon fails to save annotations. */
+let cannotSave = false;
 
 /** The daemon side, in memory. */
 function createStore(): AnnotationStore {
   const saved = new Map<string, Annotation>();
   const rpc = async (contract: { name: string }, input: { annotations?: Annotation[]; ids?: string[] }) => {
+    if (cannotSave && input.annotations) throw new Error("Could not save.");
     for (const annotation of input.annotations ?? []) saved.set(annotation.id, annotation);
     for (const id of input.ids ?? []) saved.delete(id);
     return contract.name === "annotations.list" ? { annotations: [...saved.values()] } : {};
@@ -41,6 +44,7 @@ const waiting = (agentId: string) => store.pending(agentId).map((annotation) => 
 beforeEach(() => {
   host.reset();
   localStorage.clear();
+  cannotSave = false;
   store = createStore();
   removeHook = installSendHook(store);
 });
@@ -105,6 +109,44 @@ for (const [name, Chat] of surfaces) {
     });
   });
 }
+
+it("leaves out annotations that Send now is delivering, until that fails", async () => {
+  const first = await annotate(COORDINATOR, "shorter");
+  const release = store.hold(store.pending(COORDINATOR).map((annotation) => annotation.id));
+  const second = await annotate(COORDINATOR, "clearer");
+  open(<EmbeddedChat agentId={COORDINATOR} surface="main" />);
+  chat("main").type("Meanwhile");
+  chat("main").key("Enter");
+  await settled();
+  assert.deepEqual(host.sent.map((message) => message.text), [`Meanwhile\n\n${second}`]);
+  assert.deepEqual(waiting(COORDINATOR), ["shorter"]);
+
+  chat("main").type("Still busy");
+  chat("main").key("Enter");
+  await settled();
+  assert.equal(host.sent[1]?.text, "Still busy");
+
+  release();
+  chat("main").type("Now");
+  chat("main").key("Enter");
+  await settled();
+  assert.equal(host.sent[2]?.text, `Now\n\n${first}`);
+  assert.deepEqual(waiting(COORDINATOR), []);
+});
+
+it("does not add them to the next message when marking them sent fails", async () => {
+  const block = await annotate(COORDINATOR, "shorter");
+  mock.method(console, "error", () => {});
+  open(<EmbeddedChat agentId={COORDINATOR} surface="main" />);
+  cannotSave = true;
+  for (const text of ["Please revise", "And then"]) {
+    chat("main").type(text);
+    chat("main").key("Enter");
+    await settled();
+  }
+  assert.deepEqual(host.sent.map((message) => message.text), [`Please revise\n\n${block}`, "And then"]);
+  assert.deepEqual(waiting(COORDINATOR), ["shorter"]);
+});
 
 describe("one agent open in an embedded chat and in a workspace pane", () => {
   const embedded = <EmbeddedChat key="embedded" agentId={COORDINATOR} surface="embedded" />;

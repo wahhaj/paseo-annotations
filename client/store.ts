@@ -27,6 +27,8 @@ export class AnnotationStore {
   private byAgent = new Map<string, readonly Annotation[]>();
   private readonly listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
+  /** Annotations no other message may carry: one under way has them, or one already delivered them. */
+  private readonly held = new Set<string>();
 
   constructor(private readonly rpc: Rpc) {}
 
@@ -43,6 +45,19 @@ export class AnnotationStore {
   /** Annotations still waiting to go out with the agent's next message. */
   pending(agentId: string): Annotation[] {
     return this.get(agentId).filter((annotation) => annotation.status === "pending");
+  }
+
+  /** The pending annotations a new message may carry. */
+  sendable(agentId: string): Annotation[] {
+    return this.pending(agentId).filter((annotation) => !this.held.has(annotation.id));
+  }
+
+  /** Keeps annotations out of other messages while one carries them; returns their release. */
+  hold(ids: readonly string[]): () => void {
+    for (const id of ids) this.held.add(id);
+    return () => {
+      for (const id of ids) this.held.delete(id);
+    };
   }
 
   /** Reads every annotation from the daemon; concurrent calls share one request. */
@@ -84,8 +99,15 @@ export class AnnotationStore {
     await this.replace(annotation.agentId, [annotation.id], (current) => ({ ...current, comment }));
   }
 
-  async markSent(agentId: string, ids: readonly string[]): Promise<void> {
-    await this.replace(agentId, ids, (current) => ({ ...current, status: "sent" }));
+  /**
+   * They went out, or wait in Paseo's queue as message `queuedAs`. If this
+   * cannot be saved they show as pending again, but stay held.
+   */
+  async markSent(agentId: string, ids: readonly string[], queuedAs?: string): Promise<void> {
+    const release = this.hold(ids);
+    await this.replace(agentId, ids, (current) => ({ ...current, status: "sent", queuedAs }));
+    // The daemon puts them back if the agent is archived first; they can be sent again then.
+    release();
   }
 
   async remove(agentId: string, ids: readonly string[]): Promise<void> {

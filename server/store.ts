@@ -37,6 +37,21 @@ export class AnnotationStore {
     });
   }
 
+  /** Annotations whose message was in Paseo's queue when last heard of. */
+  async queued(): Promise<Annotation[]> {
+    return (await this.all()).filter((annotation) => annotation.queuedAs !== undefined);
+  }
+
+  /** Records that these messages left the queue: delivered, or dropped with their annotations waiting again. */
+  settle(messageIds: ReadonlySet<string>, status: Annotation["status"]): Promise<void> {
+    return this.mutate((all) => {
+      for (const [id, { queuedAs, ...annotation }] of all) {
+        if (queuedAs === undefined || !messageIds.has(queuedAs)) continue;
+        all.set(id, { ...annotation, status, updatedAt: new Date().toISOString() });
+      }
+    });
+  }
+
   private mutate(change: (all: Map<string, Annotation>) => void): Promise<void> {
     const next = this.queue.then(async () => {
       const all = await this.load();
