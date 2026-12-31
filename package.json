@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.tests.json",
-    "test": "tsx --tsconfig tsconfig.tests.json --test tests/*.test.tsx",
+    "test": "tsx --tsconfig tests/tsconfig.run.json --test tests/*.test.tsx",
     "hero": "\"${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}\" --headless=new --hide-scrollbars --force-device-scale-factor=1.5 --window-size=1200,750 --screenshot=assets/hero.png assets/hero.html"
   },
   "devDependencies": {

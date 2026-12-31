@@ -1,0 +1,14 @@
+{
+  // For running the tests only: React Native and Paseo's UI are replaced by the
+  // stand-ins in `fixtures`. Type checking uses the real ones.
+  "extends": "../tsconfig.tests.json",
+  // tsx applies the JSX setting only to files listed here, so the plugin's own are too.
+  "include": ["**/*.ts", "**/*.tsx", "../index.client.tsx", "../client/**/*.ts", "../client/**/*.tsx", "../shared/**/*.ts"],
+  "compilerOptions": {
+    "paths": {
+      "react-native": ["./fixtures/react-native.tsx"],
+      "@getpaseo/plugin/client": ["./fixtures/plugin-client.ts"],
+      "@getpaseo/plugin/client/react-native": ["./fixtures/plugin-ui.tsx"]
+    }
+  }
+}

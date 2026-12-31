@@ -1,0 +1,254 @@
+import { menu, settled, startApp, type AppOptions } from "./fixtures/app";
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { formatAnnotations } from "../client/format";
+import { createPlacement, nearest } from "../client/placement";
+import type { Annotation } from "../shared/annotations";
+
+const COORDINATOR = "agent-coordinator";
+const WORKER = "agent-worker";
+const SEND = "Send the annotations now";
+const CLEAR = "Remove all annotations";
+
+type App = Awaited<ReturnType<typeof startApp>>;
+let app: App;
+
+const note = (id: string, agentId: string, comment = `Comment ${id}`): Annotation => ({
+  id,
+  agentId,
+  quote: "the marked passage",
+  code: null,
+  anchorText: "the marked passage",
+  anchor: { messageId: "message-1", role: "assistant" },
+  comment,
+  status: "pending",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+});
+
+async function start(annotations: Annotation[], options: Partial<AppOptions> = {}): Promise<App> {
+  app = await startApp([COORDINATOR, WORKER], { annotations, ...options });
+  return app;
+}
+
+const status = (id: string) => app.saved.get(id)?.status;
+
+afterEach(() => app?.stop());
+
+describe("the annotations control", () => {
+  const both = [note("a1", COORDINATOR), note("a2", COORDINATOR)];
+
+  it("appears once in a workspace tab, as the composer pill", async () => {
+    const { Tab, show } = await start(both);
+    await show(<Tab agentId={COORDINATOR} surface="tab" />);
+    assert.deepEqual(menu("tab").controls(), ["2 annotations"]);
+    assert.equal(menu("tab").expanded(), null);
+  });
+
+  it("appears once in an embedded chat, with the count and whether it is open", async () => {
+    const { Embed, show } = await start(both);
+    await show(<Embed agentId={COORDINATOR} surface="embed" />);
+    const { controls, expanded, toggle, has } = menu("embed");
+    assert.deepEqual(controls(), ["2 annotations"]);
+    assert.equal(expanded(), "false");
+    await toggle();
+    assert.equal(expanded(), "true");
+    assert.ok(has(SEND) && has(CLEAR));
+    await toggle();
+    assert.equal(expanded(), "false");
+    assert.ok(!has(SEND));
+  });
+
+  for (const order of ["tab first", "embed first"]) {
+    it(`appears once in each chat of one agent (${order})`, async () => {
+      const { Tab, Embed, show } = await start(both);
+      const tab = <Tab key="tab" agentId={COORDINATOR} surface="tab" />;
+      const embed = <Embed key="embed" agentId={COORDINATOR} surface="embed" />;
+      await show(<main>{order === "tab first" ? [tab, embed] : [embed, tab]}</main>);
+      assert.deepEqual(menu("tab").controls(), ["2 annotations"]);
+      assert.deepEqual(menu("embed").controls(), ["2 annotations"]);
+      await menu("embed").toggle();
+      assert.equal(menu("embed").expanded(), "true");
+      assert.equal(document.querySelector("[data-popover]"), null);
+    });
+  }
+
+  it("stays right as chats open and close", async () => {
+    const { Tab, Embed, show } = await start(both);
+    const tab = <Tab key="tab" agentId={COORDINATOR} surface="tab" />;
+    const embed = <Embed key="embed" agentId={COORDINATOR} surface="embed" />;
+    await show(<main>{[embed]}</main>);
+    await show(<main>{[embed, tab]}</main>);
+    assert.deepEqual([menu("embed").controls().length, menu("tab").controls().length], [1, 1]);
+    await show(<main>{[tab]}</main>);
+    assert.equal(menu("tab").controls().length, 1);
+    await show(<main>{[embed]}</main>);
+    assert.equal(menu("embed").controls().length, 1);
+  });
+
+  it("is absent where nothing waits", async () => {
+    const { Tab, Embed, show } = await start([note("a1", COORDINATOR)]);
+    await show([
+      <Embed key="1" agentId={WORKER} surface="worker" />,
+      <Tab key="2" agentId={WORKER} surface="worker-tab" />,
+      <Embed key="3" agentId={COORDINATOR} surface="embed" />,
+    ]);
+    assert.deepEqual(menu("worker").controls(), []);
+    assert.deepEqual(menu("worker-tab").controls(), []);
+    assert.deepEqual(menu("embed").controls(), ["1 annotation"]);
+  });
+
+  it("keeps the composer pill on apps without footer items", async () => {
+    const { Tab, show } = await start(both, { withoutFooterItems: true });
+    await show(<Tab agentId={COORDINATOR} surface="tab" />);
+    assert.deepEqual(menu("tab").controls(), ["2 annotations"]);
+  });
+});
+
+describe("the panel's actions with one agent in a tab and an embed, and another embedded", () => {
+  const annotations = [note("a1", COORDINATOR), note("a2", COORDINATOR), note("b1", WORKER)];
+
+  async function open(): Promise<void> {
+    const { Tab, Embed, show } = await start(annotations);
+    await show([
+      <Tab key="1" agentId={COORDINATOR} surface="tab" />,
+      <Embed key="2" agentId={COORDINATOR} surface="embed" />,
+      <Embed key="3" agentId={WORKER} surface="worker" />,
+    ]);
+  }
+
+  for (const surface of ["tab", "embed"]) {
+    it(`Send now in the ${surface} sends once, to its own agent`, async () => {
+      await open();
+      await menu(surface).toggle();
+      await menu(surface).press(SEND, 2);
+      assert.deepEqual(app.sent, [{ agentId: COORDINATOR, text: formatAnnotations(annotations.slice(0, 2)) }]);
+      assert.deepEqual([status("a1"), status("a2"), status("b1")], ["sent", "sent", "pending"]);
+      assert.deepEqual(["tab", "embed", "worker"].map((name) => menu(name).controls().length), [0, 0, 1]);
+    });
+
+    it(`Clear all in the ${surface} removes only its own agent's annotations`, async () => {
+      await open();
+      await menu(surface).toggle();
+      await menu(surface).press(CLEAR);
+      assert.deepEqual([...app.saved.keys()], ["b1"]);
+      assert.deepEqual(app.sent, []);
+    });
+  }
+
+  it("shows and sends another agent's annotations in that agent's chat", async () => {
+    await open();
+    await menu("worker").toggle();
+    assert.ok(menu("worker").has("Annotation 1: Comment b1"));
+    await menu("worker").press(SEND);
+    assert.deepEqual(app.sent, [{ agentId: WORKER, text: formatAnnotations(annotations.slice(2)) }]);
+    assert.deepEqual([status("a1"), status("a2"), status("b1")], ["pending", "pending", "sent"]);
+  });
+
+  it("sends once when Send now is pressed in both of the agent's open panels", async () => {
+    await open();
+    await menu("tab").toggle();
+    const [inTab] = document.querySelectorAll<HTMLElement>(`[data-popover] [aria-label="${SEND}"]`);
+    await menu("embed").toggle();
+    const [inEmbed] = menu("embed").section.querySelectorAll<HTMLElement>(`[aria-label="${SEND}"]`);
+    inTab!.click();
+    inEmbed!.click();
+    await settled();
+    assert.equal(app.sent.length, 1);
+  });
+
+  it("deletes one annotation and keeps the panel open for the rest", async () => {
+    await open();
+    await menu("embed").toggle();
+    await menu("embed").press("Delete annotation 1");
+    assert.deepEqual([...app.saved.keys()], ["a2", "b1"]);
+    assert.deepEqual(menu("tab").controls(), ["1 annotation"]);
+    assert.equal(menu("embed").expanded(), "true");
+  });
+
+  for (const surface of ["tab", "embed"]) {
+    it(`opens an annotation in the ${surface} it was pressed in`, async () => {
+      await open();
+      const scrolled: (string | undefined)[] = [];
+      const original = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+        scrolled.push(this.closest<HTMLElement>("[data-surface]")?.dataset.surface);
+      };
+      try {
+        await menu(surface).toggle();
+        await menu(surface).press("Annotation 2: Comment a2");
+      } finally {
+        Element.prototype.scrollIntoView = original;
+      }
+      assert.deepEqual(scrolled, [surface]);
+      assert.equal(menu(surface).has(SEND), surface === "embed", "a popover gives way to the card, an inline panel stays");
+    });
+  }
+});
+
+describe("the panel's layout", () => {
+  const styleOf = (element: Element) => JSON.parse(element.getAttribute("data-style") ?? "{}") as Record<string, number>;
+
+  for (const surface of ["tab", "embed"]) {
+    it(`stays inside its surface and keeps the footer whole (${surface})`, async () => {
+      const long = "A long comment. ".repeat(60).trim();
+      const { Tab, Embed, show } = await start([note("a1", COORDINATOR, long), note("a2", COORDINATOR, "")]);
+      const Chat = surface === "tab" ? Tab : Embed;
+      await show(<Chat agentId={COORDINATOR} surface={surface} />);
+      await menu(surface).toggle();
+      const list = menu(surface).panel().querySelector("[data-scroll]")!;
+      const panel = list.parentElement!;
+      const footer = panel.lastElementChild!;
+
+      for (const element of [panel, ...panel.querySelectorAll("[data-style]")]) {
+        for (const [name, value] of Object.entries(styleOf(element))) {
+          if (name.startsWith("margin")) assert.ok(value >= 0, `${name}: ${value}`);
+        }
+      }
+      assert.equal(styleOf(panel).flexShrink, 1);
+      assert.equal(styleOf(list).flexShrink, 1);
+      assert.equal(styleOf(footer).flexShrink, 0);
+      assert.ok(styleOf(footer).padding! >= 8);
+      assert.ok(styleOf(list.firstElementChild!).padding! >= 8);
+      assert.deepEqual([...footer.querySelectorAll("button")].map((button) => button.textContent), ["Clear all", "Send now"]);
+      // A popover bounds its content; the inline panel has to bound its own list.
+      assert.equal(styleOf(list).maxHeight !== undefined, surface === "embed");
+
+      // Comment first and in full text color, the quote below it and muted; without a comment, only the quote.
+      const [first, second] = [...list.querySelectorAll('[aria-label^="Annotation "]')].map((row) =>
+        [...row.querySelectorAll("[data-lines]")].map((text) => [text.textContent, (styleOf(text) as Record<string, unknown>).color]),
+      );
+      assert.deepEqual(first, [[long, "foreground"], ["the marked passage", "foregroundMuted"]]);
+      assert.deepEqual(second, [["the marked passage", "foregroundMuted"]]);
+      assert.equal(panel.querySelectorAll("button button").length, 0);
+    });
+  }
+});
+
+describe("telling chats apart", () => {
+  it("picks the candidate that shares the deepest ancestor", () => {
+    const tree = document.createElement("div");
+    tree.innerHTML = "<p><b><i></i></b><u></u></p><p><s></s></p>";
+    const [from, near, far] = ["i", "u", "s"].map((name) => tree.querySelector(name)!);
+    assert.equal(nearest(from, [far, near]), near);
+    assert.equal(nearest(from, [far]), far);
+    assert.equal(nearest(from, []), null);
+    assert.equal(nearest(from, [document.createElement("a")]), null);
+    assert.equal(nearest(undefined, [near]), null);
+  });
+
+  it("without a DOM, shows the footer control only while the agent has no pill", async () => {
+    const placement = createPlacement();
+    const [pill, footer, other] = [{}, {}, {}];
+    placement.addFooter(COORDINATOR, footer);
+    placement.addFooter(WORKER, other);
+    assert.equal(placement.needsControl(footer), false, "undecided until the page has settled");
+    const removePill = placement.addPill(COORDINATOR, pill);
+    await settled();
+    assert.deepEqual([placement.needsControl(footer), placement.needsControl(other)], [false, true]);
+    removePill();
+    await settled();
+    assert.equal(placement.needsControl(footer), true);
+    placement.dispose();
+  });
+});
