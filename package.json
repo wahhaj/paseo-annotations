@@ -20,7 +20,7 @@
     "hero": "\"${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}\" --headless=new --hide-scrollbars --force-device-scale-factor=1.5 --window-size=1200,750 --screenshot=assets/hero.png assets/hero.html"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.11.1",
+    "@getpaseo/plugin": "0.23.2",
     "@tanstack/react-query": "^5.90.11",
     "@tiptap/core": "3.35.2",
     "@tiptap/pm": "3.35.2",

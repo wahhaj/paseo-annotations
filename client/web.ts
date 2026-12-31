@@ -14,7 +14,6 @@ import {
   openAgentTab,
   readSendBehavior,
   web,
-  type DomElement,
 } from "./web/dom";
 import { installMarkers, type Markers } from "./web/markers";
 import { installPopover, type Passage } from "./web/popover";
@@ -91,23 +90,12 @@ export function installWebAnnotations(
 }
 
 /**
- * Shows an annotated passage in the chat and opens its card there; false when
- * the passage is not on screen or this client has no chat DOM.
+ * Shows an annotated passage and opens its card, in the agent's chat nearest to
+ * `chat`, an element the plugin rendered there; false when the passage is not on
+ * screen or this client has no chat DOM.
  */
-export function editAnnotationInChat(annotation: Annotation): boolean {
-  return installedMarkers?.reveal(annotation, { edit: true }) ?? false;
-}
-
-/**
- * Hides the element that contains `node`. The composer pill reserves an icon
- * slot; Tasks and Subagents have none, so on the web the slot is removed.
- */
-export function collapseParent(node: unknown): void {
-  if (Platform.OS !== "web" || !isWebDom()) return;
-  if (!node || typeof node !== "object" || !("parentElement" in node)) return;
-  // On React Native Web a view's ref is its DOM element.
-  const element = node as DomElement;
-  element.parentElement?.style.setProperty("display", "none");
+export function editAnnotationInChat(annotation: Annotation, chat: unknown): boolean {
+  return installedMarkers?.reveal(annotation, { edit: true, chat }) ?? false;
 }
 
 /** Settings → Sending → Default send where the app stores it; its default elsewhere. */

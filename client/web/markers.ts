@@ -11,6 +11,7 @@
  */
 
 import type { Annotation } from "../../shared/annotations";
+import { nearest } from "../placement";
 import type { AnnotationStore } from "../store";
 import {
   MESSAGE_ID_ATTRIBUTE,
@@ -72,8 +73,9 @@ export interface Markers {
   /**
    * Scrolls the chat to the annotated passage and emphasizes it, briefly or,
    * with `edit`, while its card is open; false when the passage is not on screen.
+   * With the agent open in several chats, `chat` is an element near the one meant.
    */
-  reveal(annotation: Annotation, options?: { edit?: boolean }): boolean;
+  reveal(annotation: Annotation, options?: { edit?: boolean; chat?: unknown }): boolean;
   /** The annotation's card closed: drop the emphasis its opening added. */
   release(annotationId: string): void;
   dispose(): void;
@@ -89,9 +91,18 @@ export function installMarkers(
   const { host, root } = createLayer("markers", 2147482000);
   root.innerHTML = `<style>${BADGE_CSS}</style>`;
   const highlights = createHighlights();
+  // One agent can be open in several chats, so a passage is found, and gets its
+  // badge, once per transcript.
   const found = new Map<string, Located>();
   const misses = new Map<string, string>();
-  /** Badges by annotation id, so a badge keeps its element across refreshes. */
+  const transcriptKeys = new WeakMap<DomElement, number>();
+  let transcriptCount = 0;
+  const keyOf = (transcript: DomElement, annotation: Annotation): string => {
+    let key = transcriptKeys.get(transcript);
+    if (key === undefined) transcriptKeys.set(transcript, (key = transcriptCount += 1));
+    return `${key}:${annotation.id}`;
+  };
+  /** Badges by the same key, so a badge keeps its element across refreshes. */
   const badges = new Map<string, { element: DomButton; entry: Visible }>();
   /** The passages highlighted by the last refresh, for clicks on highlighted text. */
   let visible: Visible[] = [];
@@ -135,7 +146,7 @@ export function installMarkers(
         const left = Math.max(bounds.left, line.left - BADGE_SIZE / 2);
         const top = Math.max(bounds.top, line.top - BADGE_SIZE / 2);
         showBadge(entry, number, left, top);
-        shown.add(annotation.id);
+        shown.add(keyOf(transcript, annotation));
       }
     }
     for (const [id, badge] of badges) {
@@ -146,7 +157,8 @@ export function installMarkers(
   };
 
   const showBadge = (entry: Visible, number: number, left: number, top: number) => {
-    let badge = badges.get(entry.annotation.id);
+    const key = keyOf(entry.reference, entry.annotation);
+    let badge = badges.get(key);
     if (!badge) {
       // A well-known element: `createElement("button")` returns a button.
       const element = web.document.createElement("button") as DomButton;
@@ -162,7 +174,7 @@ export function installMarkers(
         schedule();
       });
       root.appendChild(element);
-      badges.set(entry.annotation.id, created);
+      badges.set(key, created);
       badge = created;
     }
     badge.entry = entry;
@@ -177,9 +189,10 @@ export function installMarkers(
   const locate = (transcript: DomElement, annotation: Annotation, signature: string): DomRange | null => {
     const { anchor } = annotation;
     if (!anchor) return null;
-    const cached = found.get(annotation.id);
+    const key = keyOf(transcript, annotation);
+    const cached = found.get(key);
     if (cached && isIntact(cached.range, annotation.anchorText)) return cached.range;
-    if (misses.get(annotation.id) === signature) return null;
+    if (misses.get(key) === signature) return null;
     const rows = Array.from(transcript.querySelectorAll(MESSAGE_ROW)).filter(
       (row) => row.getAttribute(MESSAGE_ID_ATTRIBUTE) === anchor.messageId,
     );
@@ -192,11 +205,11 @@ export function installMarkers(
         ? findPassage(Array.from(transcript.querySelectorAll(USER_MESSAGE)), annotation.anchorText)
         : null);
     if (range) {
-      found.set(annotation.id, { range, signature });
-      misses.delete(annotation.id);
+      found.set(key, { range, signature });
+      misses.delete(key);
     } else {
-      found.delete(annotation.id);
-      misses.set(annotation.id, signature);
+      found.delete(key);
+      misses.set(key, signature);
     }
     return range;
   };
@@ -210,7 +223,7 @@ export function installMarkers(
     open(
       annotation,
       () => {
-        const current = found.get(annotation.id)?.range ?? range;
+        const current = found.get(keyOf(reference, annotation))?.range ?? range;
         if (!current.startContainer.isConnected) return null;
         const rects = current.getClientRects();
         return rects.length > 0 ? rects[rects.length - 1]! : null;
@@ -251,7 +264,8 @@ export function installMarkers(
 
   return {
     reveal(annotation, options) {
-      const transcript = visibleTranscripts().find((element) => agentIdAround(element) === annotation.agentId);
+      const chats = visibleTranscripts().filter((element) => agentIdAround(element) === annotation.agentId);
+      const transcript = nearest(options?.chat, chats) ?? chats[0];
       const range = transcript ? locate(transcript, annotation, rowSignature(transcript)) : null;
       const start = range ? elementOf(range.startContainer) : null;
       if (!transcript || !range || !start) return false;
