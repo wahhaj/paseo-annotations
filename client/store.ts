@@ -29,6 +29,12 @@ export class AnnotationStore {
   private loading: Promise<void> | null = null;
   /** Annotations no other message may carry: one under way has them, or one already delivered them. */
   private readonly held = new Set<string>();
+  /** Annotations that went out, but could not be saved as sent. */
+  private readonly unrecorded = new Set<string>();
+  /** Writes the daemon has not answered yet. */
+  private readonly writes = new Set<Promise<unknown>>();
+  /** Goes up whenever an answer still on its way becomes out of date. */
+  private version = 0;
 
   constructor(private readonly rpc: Rpc) {}
 
@@ -60,24 +66,41 @@ export class AnnotationStore {
     };
   }
 
-  /** Reads every annotation from the daemon; concurrent calls share one request. */
+  /** Whether the agent shows annotations as waiting that already went out. */
+  hasUnrecorded(agentId: string): boolean {
+    return this.pending(agentId).some((annotation) => this.unrecorded.has(annotation.id));
+  }
+
+  /** Reads every annotation from the daemon; concurrent calls share the result. */
   load(): Promise<void> {
-    this.loading ??= this.rpc(listAnnotations, {})
-      .then(({ annotations }) => {
-        const byAgent = new Map<string, Annotation[]>();
-        for (const annotation of annotations) {
-          const list = byAgent.get(annotation.agentId);
-          if (list) list.push(annotation);
-          else byAgent.set(annotation.agentId, [annotation]);
-        }
-        this.byAgent = byAgent;
-        this.notify();
-      })
-      .catch((error: unknown) => logError("Could not load annotations", error))
-      .finally(() => {
-        this.loading = null;
-      });
+    // The daemon may have answered a load under way before what this call is about.
+    this.version += 1;
+    this.loading ??= this.read().catch((error: unknown) => {
+      this.loading = null;
+      logError("Could not load annotations", error);
+    });
     return this.loading;
+  }
+
+  /** Takes over an answer only if it includes every local change; else it would undo them here. */
+  private async read(): Promise<void> {
+    for (;;) {
+      while (this.writes.size > 0) await Promise.allSettled(this.writes);
+      const { version } = this;
+      const { annotations } = await this.rpc(listAnnotations, {});
+      if (version !== this.version) continue;
+      const byAgent = new Map<string, Annotation[]>();
+      for (const annotation of annotations) {
+        const list = byAgent.get(annotation.agentId);
+        if (list) list.push(annotation);
+        else byAgent.set(annotation.agentId, [annotation]);
+      }
+      this.byAgent = byAgent;
+      // Before anyone hears of it, so that a load they call for is a new one.
+      this.loading = null;
+      this.notify();
+      return;
+    }
   }
 
   async add(input: NewAnnotation): Promise<Annotation> {
@@ -105,7 +128,12 @@ export class AnnotationStore {
    */
   async markSent(agentId: string, ids: readonly string[], queuedAs?: string): Promise<void> {
     const release = this.hold(ids);
-    await this.replace(agentId, ids, (current) => ({ ...current, status: "sent", queuedAs }));
+    try {
+      await this.replace(agentId, ids, (current) => ({ ...current, status: "sent", queuedAs }));
+    } catch (error) {
+      for (const id of ids) this.unrecorded.add(id);
+      throw error;
+    }
     // The daemon puts them back if the agent is archived first; they can be sent again then.
     release();
   }
@@ -140,8 +168,10 @@ export class AnnotationStore {
   }
 
   private async persist(write: () => Promise<unknown>): Promise<void> {
+    const written = write();
+    this.writes.add(written);
     try {
-      await write();
+      await written.finally(() => this.writes.delete(written));
     } catch (error) {
       void this.load();
       throw error;
@@ -152,6 +182,7 @@ export class AnnotationStore {
     const next = new Map(this.byAgent);
     next.set(agentId, annotations);
     this.byAgent = next;
+    this.version += 1;
     this.notify();
   }
 

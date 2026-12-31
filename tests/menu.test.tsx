@@ -320,6 +320,24 @@ describe("Send now while the agent works, with Queue as the default send", () =>
     await menu("embed").toggle();
     await menu("embed").press(SEND);
     assert.equal(app.sent.length, 1);
+    // Pressing again says why nothing happens.
+    assert.equal(toasts.length, 2);
+    assert.equal(toasts[1], toasts[0]);
+  });
+
+  it("does not send them again when another agent comes back from the archive meanwhile", async () => {
+    await open();
+    await app.archive(WORKER);
+    let answer = () => {};
+    app.host.listing = new Promise((resolve) => (answer = resolve));
+    await app.unarchive(WORKER);
+    await menu("embed").press(SEND);
+    assert.deepEqual([status("a1"), status("a2")], ["sent", "sent"]);
+    // The daemon's list from before the send arrives only now.
+    answer();
+    await settled();
+    assert.deepEqual([...menu("tab").controls(), ...menu("embed").controls()], []);
+    assert.equal(app.sent.length, 1);
   });
 
   it("queues nothing for an archived agent", async () => {

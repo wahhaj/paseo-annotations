@@ -29,6 +29,7 @@ export interface AnnotationsPanelProps {
 const COMMENT_LINES = 4;
 const QUOTE_LINES = 2;
 const QUOTE_LIMIT = 240;
+const UNRECORDED = "The annotations were sent, but that could not be saved. Clear them if they still show as waiting.";
 
 /** The agent's waiting annotations, the same in the pill's popover and in an embedded chat. */
 export function createAnnotationsPanel(store: AnnotationStore): ComponentType<AnnotationsPanelProps> {
@@ -47,9 +48,12 @@ export function createAnnotationsPanel(store: AnnotationStore): ComponentType<An
       toast.error(error instanceof Error ? error.message : fallback);
 
     const sendNow = async () => {
-      // Another panel of this agent may be sending some already.
       const annotations = store.sendable(agentId);
-      if (annotations.length === 0) return;
+      if (annotations.length === 0) {
+        // Otherwise another panel of this agent is sending them.
+        if (store.hasUnrecorded(agentId)) toast.error(UNRECORDED);
+        return;
+      }
       const ids = annotations.map((annotation) => annotation.id);
       const release = store.hold(ids);
       setSending(true);
@@ -63,7 +67,7 @@ export function createAnnotationsPanel(store: AnnotationStore): ComponentType<An
           },
         );
         await store.markSent(agentId, ids, queuedAs).catch(() => {
-          throw new Error("The annotations were sent, but that could not be saved. Clear them if they still show as waiting.");
+          throw new Error(UNRECORDED);
         });
         if (queuedAs) toast.show("Queued, sends when the current turn ends");
         close();

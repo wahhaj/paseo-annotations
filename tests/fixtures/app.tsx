@@ -96,6 +96,8 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
     /** Saving annotations fails. */
     cannotSave: false,
     accepting: Promise.resolve(),
+    /** Holds back the daemon's answers to a list request; it reads the annotations before. */
+    listing: Promise.resolve(),
     behaviors: [] as (string | undefined)[],
   };
   const describe = (id: string) => ({
@@ -151,7 +153,10 @@ export async function startApp(agentIds: readonly string[], { annotations, witho
       if (host.cannotSave && input.annotations) throw new Error("Could not save.");
       for (const annotation of input.annotations ?? []) saved.set(annotation.id, annotation);
       for (const id of input.ids ?? []) saved.delete(id);
-      return name === "annotations.list" ? { annotations: [...saved.values()] } : {};
+      if (name !== "annotations.list") return {};
+      const answer = { annotations: [...saved.values()] };
+      await host.listing;
+      return answer;
     },
     addComposerPill(pill: Pill) {
       pills.add(pill);
